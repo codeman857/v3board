@@ -215,7 +215,7 @@ class Helper
     public static function pinnedCertSha256(array $server): string
     {
         $tls = $server['tls_settings'] ?? null;
-        if (!is_array($tls) || (int)($server['tls'] ?? 1) === 2 || ($tls['cert_mode'] ?? '') !== 'remote') return '';
+        if (!is_array($tls) || (int)($server['tls'] ?? 1) !== 1 || ($tls['cert_mode'] ?? '') !== 'remote') return '';
         $raw = $tls['pinned_peer_cert_sha256'] ?? '';
         if (!is_string($raw)) return '';
         $pin = strtolower(str_replace(':', '', trim($raw)));
@@ -264,8 +264,9 @@ class Helper
     }
 
     /**
-     * Clash Meta 系（mihomo）补全 TLS 字段：fingerprint（证书 SHA256 固定，自签证书用）、client-fingerprint（uTLS，按节点设置），
-     * 以及 v2node vmess 漏掉的 servername / skip-cert-verify（构造函数只读经典 vmess 的驼峰键）。节点没配这些值时不改动原输出
+     * Clash Meta 系（mihomo）补全 TLS 字段：client-fingerprint（uTLS，按节点设置），
+     * 以及 v2node vmess 漏掉的 servername / skip-cert-verify（构造函数只读经典 vmess 的驼峰键）。节点没配这些值时不改动原输出；
+     * 证书固定（fingerprint）由 ClashMeta::withCertificateFingerprint 下发
      */
     public static function applyMihomoTls(array &$proxy, array $server): void
     {
@@ -279,8 +280,6 @@ class Helper
             if (empty($proxy['servername']) && is_string($sni) && $sni !== '') $proxy['servername'] = $sni;
             if (!isset($proxy['skip-cert-verify']) && (int)($tls['allow_insecure'] ?? 0) === 1) $proxy['skip-cert-verify'] = true;
         }
-        $pin = self::clientPinSha256($server);
-        if ($pin !== '') $proxy['fingerprint'] = $pin;
         $fp = self::utlsFingerprint($server);
         if ($fp !== '' && in_array($type, ['vmess', 'vless', 'trojan', 'anytls'], true)) $proxy['client-fingerprint'] = $fp;
     }
@@ -317,6 +316,28 @@ class Helper
         }
 
         return '';
+    }
+
+    /**
+     * v3board：下发条件沿用 clientPinSha256（只认「自签名（面板下发）」节点、开了「允许不安全」时不下发）。
+     * 上游是有 pin 就下发：节点从自签名切到其它证书模式后旧 pin 还留在设置里，会让按 pin 校验的客户端连不上
+     */
+    public static function getTlsCertificateFingerprint(array $server): ?string
+    {
+        if ((int) ($server['tls'] ?? 1) !== 1) {
+            return null;
+        }
+
+        $pin = self::clientPinSha256($server);
+        return $pin === '' ? null : $pin;
+    }
+
+    public static function appendTlsCertificateFingerprint(array &$config, array $server, string $option): void
+    {
+        $fingerprint = self::getTlsCertificateFingerprint($server);
+        if ($fingerprint !== null) {
+            $config[] = "{$option}={$fingerprint}";
+        }
     }
 
     public static function buildUriString($scheme, $auth, $server, $name, $params = [])
@@ -378,14 +399,16 @@ class Helper
         if ($server['tls']) {
             $tlsSettings = $server['tls_settings'] ?? $server['tlsSettings'] ?? [];
             $config['allowInsecure'] = (int)($tlsSettings['allow_insecure'] ?? $tlsSettings['allowInsecure'] ?? 0);
+            $config['insecure'] = (string)$config['allowInsecure'];
             $config['sni'] = $tlsSettings['server_name'] ?? $tlsSettings['serverName'] ?? '';
-            $config['pcs'] = self::pinnedCertSha256($server);
+            $pcs = self::pinnedCertSha256($server);
+            if ($server['tls'] == 1 && $pcs !== '') {
+                $config['pcs'] = $pcs;
+            }
         }
 
         $network = (string)$server['network'];
         $networkSettings = $server['networkSettings'] ?? ($server['network_settings'] ?? []);
-
-        $networkSettings = $server['networkSettings'] ?? [];
 
         switch ($network) {
             case 'tcp':
@@ -446,9 +469,13 @@ class Helper
             "flow" => $server['flow'],
             "fp" => $tlsSettings['fingerprint'] ?? 'chrome',
             "insecure" => $tlsSettings['allow_insecure'] ?? 0,
-            "pcs" => self::pinnedCertSha256($server),
         ];
 
+        $pcs = self::pinnedCertSha256($server);
+        if ($server['tls'] == 1 && $pcs !== '') {
+            $config['pcs'] = $pcs;
+            $config['allowInsecure'] = $config['insecure'];
+        }
         if ($server['tls']) {
             $tlsSettings = $server['tls_settings'] ?? [];
             $config['sni'] = $tlsSettings['server_name'] ?? '';
@@ -482,13 +509,16 @@ class Helper
     public static function buildTrojanUri($password, $server)
     {
         $tlsSettings = $server['tls_settings'] ?? [];
+        $allowInsecure = $server['allow_insecure'] ?? $tlsSettings['allow_insecure'] ?? 0;
         $config = [
-            'allowInsecure' => $server['allow_insecure'] ?? ($tlsSettings['allow_insecure'] ?? 0),
+            'allowInsecure' => $allowInsecure,
+            'insecure' => $allowInsecure,
             'peer' => $server['server_name'] ?? ($tlsSettings['server_name'] ?? ''),
             'sni' => $server['server_name'] ?? ($tlsSettings['server_name'] ?? ''),
-            'pcs' => self::pinnedCertSha256($server),
             'type'=> $server['network'],
         ];
+        $pcs = self::pinnedCertSha256($server);
+        if ($pcs !== '') $config['pcs'] = $pcs;
 
         if(isset($server['network']) && in_array($server['network'], ["grpc", "ws"])){
             if($server['network'] === "grpc" && isset($server['network_settings']['serviceName'])) {
@@ -547,12 +577,18 @@ class Helper
         $firstPort = strpos($parts[0], '-') !== false ? explode('-', $parts[0])[0] : $parts[0];
         $tlsSettings = $server['tls_settings'] ?? [];
         $insecure = $tlsSettings['allow_insecure'] ?? 0;
+        if (!is_scalar($insecure)) $insecure = 0;
         $sni = $tlsSettings['server_name'] ?? '';
+        $uri = "hysteria2://{$password}@{$remote}:{$firstPort}/?insecure={$insecure}&sni={$sni}";
+        // v3board：Hysteria2 官方 URI 规范与 mihomo 用 pinSHA256（按 clientPinSha256 的条件下发），pcs 只有 Xray / v2rayN 认
+        $fingerprint = self::getTlsCertificateFingerprint($server);
+        if ($fingerprint !== null) {
+            $uri .= "&pinSHA256={$fingerprint}";
+        }
         $pcs = self::pinnedCertSha256($server);
-        $uri = "hysteria2://{$password}@{$remote}:{$firstPort}/?insecure={$insecure}&sni={$sni}&pcs={$pcs}";
-        // v3board：Hysteria2 官方 URI 规范与 mihomo 用 pinSHA256，pcs 只有 Xray / v2rayN 认
-        $clientPin = self::clientPinSha256($server);
-        if ($clientPin !== '') $uri .= "&pinSHA256={$clientPin}";
+        if ($pcs !== '') {
+            $uri .= '&pcs=' . $pcs;
+        }
 
         if (isset($server['obfs']) && isset($server['obfs_password'])) {
             $obfs_password = rawurlencode($server['obfs_password']);
@@ -574,8 +610,9 @@ class Helper
             'allow_insecure' => $server['insecure'] ?? ($tlsSettings['allow_insecure'] ?? 0),
             'disable_sni' => $server['disable_sni'],
             'udp_relay_mode' => $server['udp_relay_mode'],
-            'pcs' => self::pinnedCertSha256($server),
         ];
+        $pcs = self::pinnedCertSha256($server);
+        if ($pcs !== '') $config['pcs'] = $pcs;
 
         $remote = self::formatHost($server['host']);
         $port = $server['port'];
@@ -592,8 +629,11 @@ class Helper
             'type' => $server['network'] ?? 'tcp',
             'insecure' => $server['insecure'] ?? ($tlsSettings['allow_insecure'] ?? 0),
             'fp' => $tlsSettings['fingerprint'] ?? 'chrome',
-            'pcs' => self::pinnedCertSha256($server),
         ];
+        $pcs = self::pinnedCertSha256($server);
+        if (($server['tls'] ?? 1) == 1 && $pcs !== '') {
+            $config['pcs'] = $pcs;
+        }
         // v3board：mihomo 解析 anytls 链接时读 hpkp（证书 SHA256 十六进制，与 pcs 同格式）
         $clientPin = self::clientPinSha256($server);
         if ($clientPin !== '') $config['hpkp'] = $clientPin;
