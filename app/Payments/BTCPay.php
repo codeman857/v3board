@@ -79,6 +79,11 @@ class BTCPay {
             return false;
         }
 
+        // 只有结算完成的事件才算支付成功，创建/过期等事件一律忽略
+        if (($json_param['type'] ?? '') !== 'InvoiceSettled') {
+            return ['ignore' => true];
+        }
+
         //get order id store in metadata
         $context = stream_context_create(array(
             'http' => array(
@@ -91,6 +96,10 @@ class BTCPay {
         $invoiceDetail = json_decode($invoiceDetail, true);
 
     
+        if (($invoiceDetail['status'] ?? '') !== 'Settled') {
+            abort(500, 'invoice not settled');
+        }
+
         $out_trade_no = $invoiceDetail['metadata']["orderId"];
         $pay_trade_no=$json_param['invoiceId'];
         return [

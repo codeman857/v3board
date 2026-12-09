@@ -88,9 +88,15 @@ class CoinPayments {
         $status = $params['status'];
         if ($status >= 100 || $status == 2) {
             // payment is complete or queued for nightly payout, success
+            // 支付链接里的币种和金额可被付款人改写，币种必须与配置一致，金额交给回调入口核对
+            if (strcasecmp((string) ($params['currency1'] ?? ''), trim((string) $this->config['coinpayments_currency'])) !== 0
+                || !is_numeric($params['amount1'] ?? null)) {
+                abort(500, 'Currency or amount mismatch');
+            }
             return [
                 'trade_no' => $params['item_number'],
                 'callback_no' => $params['txn_id'],
+                'amount' => (int) round($params['amount1'] * 100),
                 'custom_result' => 'IPN OK'
             ];
         } else if ($status < 0) {

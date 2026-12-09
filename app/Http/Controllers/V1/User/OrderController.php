@@ -15,6 +15,7 @@ use App\Services\PlanService;
 use App\Services\UserService;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class OrderController extends Controller
@@ -76,6 +77,20 @@ class OrderController extends Controller
     }
 
     public function save(OrderSave $request)
+    {
+        // 同一用户的下单请求串行执行：「是否有未完成订单」的检查与建单之间不能被并发插入
+        $lock = Cache::lock('ORDER_SAVE_' . $request->user['id'], 15);
+        if (!$lock->get()) {
+            abort(500, __('You have an unpaid or pending order, please try again later or cancel it'));
+        }
+        try {
+            return $this->doSave($request);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function doSave(OrderSave $request)
     {
         $userService = new UserService();
         if ($userService->isNotCompleteOrderByUserId($request->user['id'])) {
@@ -236,7 +251,7 @@ class OrderController extends Controller
         $order->payment_id = $method;
         if (!$order->save()) abort(500, __('Request failed, please try again later'));
         $result = $paymentService->pay([
-            'trade_no' => $tradeNo,
+            'trade_no' => $order->trade_no,
             'total_amount' => isset($order->handling_amount) ? ($order->total_amount + $order->handling_amount) : $order->total_amount,
             'user_id' => $order->user_id,
             'stripe_token' => $request->input('token')

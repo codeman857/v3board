@@ -74,7 +74,7 @@ class PaymentService
     {
         $origin = request()->header('Origin');
 
-        if ($origin && preg_match('#^https?://[A-Za-z0-9.\-:\[\]]+$#i', $origin)) {
+        if ($origin && preg_match('#^https?://[A-Za-z0-9.\-:\[\]]+$#iD', $origin)) {
             return rtrim($origin, '/');
         }
 
@@ -85,9 +85,12 @@ class PaymentService
         if ($host) {
             $host = trim(explode(',', $host)[0]);
 
-            if (preg_match('/^[A-Za-z0-9.\-:\[\]]+$/', $host)) {
-                $scheme = request()->header('X-Forwarded-Proto')
-                    ?: (request()->secure() ? 'https' : 'http');
+            if (preg_match('/^[A-Za-z0-9.\-:\[\]]+$/D', $host)) {
+                // 该值会进入支付签名串，只允许 http/https，防止经请求头注入参数
+                $scheme = strtolower(trim(explode(',', (string) request()->header('X-Forwarded-Proto'))[0]));
+                if (!in_array($scheme, ['http', 'https'], true)) {
+                    $scheme = request()->secure() ? 'https' : 'http';
+                }
                 return $scheme . '://' . $host;
             }
         }

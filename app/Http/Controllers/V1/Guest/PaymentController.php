@@ -24,7 +24,9 @@ class PaymentController extends Controller
             $paymentService = new PaymentService($method, null, $uuid);
             $verify = $paymentService->notify($request->input());
             if (!$verify) abort(500, 'verify error');
-            if (!$this->handle($verify['trade_no'], $verify['callback_no'])) {
+            // 验签通过但不是「已到账」的事件（如订单创建、待确认）：应答成功，不入账
+            if (is_array($verify) && !empty($verify['ignore'])) return 'success';
+            if (!$this->handle($verify['trade_no'], $verify['callback_no'], $verify['amount'] ?? null)) {
                 abort(500, 'handle error');
             }
             return(isset($verify['custom_result']) ? $verify['custom_result'] : 'success');
@@ -38,13 +40,19 @@ class PaymentController extends Controller
      *
      * @param string $tradeNo 交易订单号
      * @param string $callbackNo 回调订单号
+     * @param int|null $amount 网关回报的实付金额（分），网关未提供时为 null
      * @return bool
      */
-    private function handle($tradeNo, $callbackNo)
+    private function handle($tradeNo, $callbackNo, $amount = null)
     {
         $order = Order::where('trade_no', $tradeNo)->first();
         if (!$order) {
             abort(500, 'order is not found');
+        }
+        // 实付金额低于订单金额的回调一律拒绝
+        if ($amount !== null && $amount < $order->total_amount) {
+            Log::warning("payment callback amount mismatch: trade_no={$order->trade_no} callback_no={$callbackNo} paid={$amount} expected={$order->total_amount}");
+            abort(500, 'amount mismatch');
         }
         if ($order->status === 2) {
             // 订单已取消（用户取消或超时自动取消）后才收到支付回调：不自动开通，通知管理员核实后在后台补单

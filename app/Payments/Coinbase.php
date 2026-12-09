@@ -73,6 +73,11 @@ class Coinbase {
             abort(400, 'HMAC signature does not match');
         }
         
+        // 只有确认到账的事件才算支付成功，创建/待确认/失败等事件一律忽略
+        if (!in_array($json_param['event']['type'] ?? '', ['charge:confirmed', 'charge:resolved'], true)) {
+            return ['ignore' => true];
+        }
+
         $out_trade_no = $json_param['event']['data']['metadata']['outTradeNo'];
         $pay_trade_no=$json_param['event']['id'];
         return [
