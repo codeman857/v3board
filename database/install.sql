@@ -550,6 +550,7 @@ CREATE TABLE `v2_user` (
                            `id` int(11) NOT NULL AUTO_INCREMENT,
                            `invite_user_id` int(11) DEFAULT NULL,
                            `telegram_id` bigint(20) DEFAULT NULL,
+                           `telegram_login` tinyint(1) DEFAULT NULL COMMENT '1通过Telegram注册 0订阅链接绑定 NULL历史数据',
                            `email` varchar(64) NOT NULL,
                            `password` varchar(64) NOT NULL,
                            `password_algo` char(10) DEFAULT NULL,
@@ -583,7 +584,8 @@ CREATE TABLE `v2_user` (
                            `updated_at` int(11) NOT NULL,
                            PRIMARY KEY (`id`),
                            UNIQUE KEY `email` (`email`),
-                           UNIQUE KEY `token` (`token`)
+                           UNIQUE KEY `token` (`token`),
+                           UNIQUE KEY `telegram_id` (`telegram_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
 

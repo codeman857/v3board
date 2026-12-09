@@ -80,6 +80,8 @@ class Bind extends Telegram {
         // --- 结束新增 ---
 
         $user->telegram_id = $message->chat_id;
+        // 凭订阅链接建立的绑定只用于通知和查询，不能用于 Telegram 登录
+        $user->telegram_login = 0;
         if (!$user->save()) {
             abort(500, '设置失败');
         }

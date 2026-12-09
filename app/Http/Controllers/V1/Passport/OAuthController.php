@@ -66,6 +66,12 @@ class OAuthController extends Controller
         if (!$type) {
             return response()->json(['error' => 'Missing type parameter'], 400);
         }
+        if ($type === 'google' && $frontendRedirectUrl !== '') {
+            $redirectParts = parse_url((string) $frontendRedirectUrl);
+            if ($redirectParts === false || !$this->isAllowedRedirect($redirectParts)) {
+                return response()->json(['error' => 'redirect url is not allowed'], 400);
+            }
+        }
 
         if ($type === 'google') {
             // --- 从配置读取 Google OAuth 配置 ---
@@ -150,6 +156,10 @@ class OAuthController extends Controller
                     $stateInviteCode = isset($stateData['i']) ? (string)$stateData['i'] : '';
                 } else {
                     $frontendCallbackUrl = $stateRaw;
+                }
+                $stateUrl = parse_url($frontendCallbackUrl);
+                if ($frontendCallbackUrl !== '' && ($stateUrl === false || !$this->isAllowedRedirect($stateUrl))) {
+                    return response('redirect url is not allowed', 400);
                 }
                 if (config('app.debug')) {
                     Log::info("Retrieved data from 'state' parameter", [
@@ -269,6 +279,12 @@ class OAuthController extends Controller
             $email = $googleUserData['email'] ?? null;
             $name = $googleUserData['name'] ?? null;
 
+            // 邮箱未经 Google 验证的账号不能用来登录本站同邮箱账号
+            if ($email && isset($googleUserData['verified_email']) && !$googleUserData['verified_email']) {
+                $errorMessage = 'Google account email is not verified.';
+                throw new \Exception($errorMessage);
+            }
+
             if (!$email) {
                 $errorMsg = "Google did not provide an email address.";
                 if (config('app.debug')) {
@@ -335,6 +351,10 @@ class OAuthController extends Controller
                 // 或者:     http://localhost:8080/verify.html?error=...
 
                 $parsedUrl = parse_url($frontendCallbackUrl);
+                // 登录态会拼在跳转地址上，只允许跳回本站或白名单内的前端域名
+                if ($parsedUrl !== false && !$this->isAllowedRedirect($parsedUrl)) {
+                    return response('redirect url is not allowed', 400);
+                }
                 if ($parsedUrl !== false) {
                     $scheme = $parsedUrl['scheme'] ?? 'http';
                     $host = $parsedUrl['host'] ?? '';
@@ -363,7 +383,6 @@ class OAuthController extends Controller
                     // 拼接最终 URL: base_url + our_query_string
                     $finalUrl = $baseUrl . $ourQueryString;
 
-                    Log::info("Final redirect URL assembled", ['url' => $finalUrl]);
 
                     // --- 11. 执行跳转 ---
                     return redirect()->to($finalUrl);
@@ -382,6 +401,21 @@ class OAuthController extends Controller
         }
     }
 
+
+    /**
+     * 第三方登录完成后的跳转地址是否可信：
+     * 站点 URL(app_url)、当前接口域名，以及 config/v2board.php 里 oauth_redirect_hosts（逗号分隔）列出的前端域名
+     */
+    private function isAllowedRedirect(array $parsedUrl)
+    {
+        $host = strtolower($parsedUrl['host'] ?? '');
+        if ($host === '' || !in_array(strtolower($parsedUrl['scheme'] ?? ''), ['http', 'https'], true)) return false;
+        if (isset($parsedUrl['user']) || isset($parsedUrl['pass'])) return false;
+        $allowed = array_map('trim', explode(',', (string) config('v2board.oauth_redirect_hosts', '')));
+        $allowed[] = (string) parse_url((string) config('v2board.app_url'), PHP_URL_HOST);
+        $allowed[] = request()->getHost();
+        return in_array($host, array_filter(array_map('strtolower', $allowed)), true);
+    }
 
     /**
      * Telegram 登录入口 (GET 请求)
@@ -578,6 +612,16 @@ class OAuthController extends Controller
                         'message' => $errorMsg
                     ];
                 }
+                // 管理员/员工账号不允许通过第三方登录（Telegram / Google）获取会话，只能用密码登录：
+                // 第三方登录的身份凭据（Telegram 绑定、登录码、OAuth 跳转）一旦被冒用，不能直接换到后台权限
+                if ($user->is_admin || $user->is_staff) {
+                    safe_error_log("Refused third-party login for admin/staff user ID: {$user->id}", 'oauth_internal');
+                    return [
+                        'success' => false,
+                        'token' => null,
+                        'message' => '管理员账号请使用邮箱和密码登录'
+                    ];
+                }
                 // 可以选择在此更新 last_login_at，但通常在生成 token 时处理
             }
 
@@ -692,6 +736,11 @@ class OAuthController extends Controller
         $userExistedBeforeOAuth = false; // 标记用户在调用 oauthLoginInternal 之前是否已存在于数据库
         $this->debugLog("Step 4: User lookup result", ['user_found' => !is_null($user), 'tg_id' => $tgId]);
 
+        if ($user && $user->telegram_login !== null && (int) $user->telegram_login === 0) {
+            // 该绑定是凭订阅链接 /bind 建立的：订阅链接不是登录凭据，不能借它换登录态
+            return response()->json(['error' => '该账号是通过订阅链接绑定的 Telegram，不能用 Telegram 登录，请使用邮箱和密码登录'], 403);
+        }
+
         if ($user) {
             $userExistedBeforeOAuth = true;
             $this->debugLog("Step 4: User already bound", ['user_id' => $user->id, 'tg_id' => $tgId]);
@@ -714,6 +763,7 @@ class OAuthController extends Controller
                 // 找到通过邮箱存在的旧用户，绑定 Telegram ID
                 $this->debugLog("Step 4: Binding Telegram ID to existing user", ['user_id' => $user->id, 'tg_id' => $tgId]);
                 $user->telegram_id = $tgId;
+                $user->telegram_login = 1;
                 if (!$user->save()) {
                     $this->debugLog("Step 4 ERROR: Failed to bind Telegram ID", ['user_id' => $user->id, 'tg_id' => $tgId]);
                     if (config('app.debug')) {
@@ -780,7 +830,6 @@ class OAuthController extends Controller
         // 调试日志：确认 handleTelegramBotCallback 接收到了 oauthLoginInternal 的返回值
         $this->debugLog("Step 5: oauthLoginInternal returned", $result);
         \Log::info("oauthLoginInternal returned to handleTelegramBotCallback", [
-            'result' => $result,
             'type' => gettype($result),
             'keys' => is_array($result) ? array_keys($result) : 'N/A'
         ]);
@@ -824,7 +873,6 @@ class OAuthController extends Controller
             ]);
             \Log::info("About to store Telegram login result", [
                 'tg_id' => $tgId,
-                'EXACT_HASH_RECEIVED' => $hash, // 记录从请求中获取的 hash
                 'result_success' => $result['success'] ?? false,
                 'user_email' => $email ?? 'N/A'
             ]);
@@ -833,7 +881,6 @@ class OAuthController extends Controller
             $this->debugLog("SUCCESS BRANCH: Constructing cache key for login result");
             $loginResultCacheKey = CacheKey::get('TELEGRAM_LOGIN_RESULT', $hash);
             $this->debugLog("SUCCESS BRANCH: Cache key for login result", ['cache_key' => $loginResultCacheKey]);
-            \Log::info("EXACT_CACHE_KEY_FOR_STORING", ['cache_key' => $loginResultCacheKey]);
 
             // 准备存储的数据
             $this->debugLog("SUCCESS BRANCH: Preparing login result data");
@@ -869,7 +916,6 @@ class OAuthController extends Controller
             ];
 
             $this->debugLog("SUCCESS BRANCH: Prepared login result data", ['data' => $loginResultData]);
-            \Log::info("Prepared login result data", ['data' => $loginResultData]);
 
             // 存储到缓存，过期时间可以与 hash 一致或稍长一些，例如 300 秒 (5分钟)
             // 使用 put 方法替换之前的 remember 方法，因为我们有确切的数据
@@ -891,9 +937,7 @@ class OAuthController extends Controller
                 'data' => $verifyData
             ]);
             \Log::info("VERIFY_CACHE_AFTER_PUT", [
-                'key' => $loginResultCacheKey,
-                'data_found' => !is_null($verifyData),
-                'data' => $verifyData
+                'data_found' => !is_null($verifyData)
             ]);
             // --- 结束新增 ---
 
@@ -912,6 +956,8 @@ class OAuthController extends Controller
                     $this->debugLog("SUCCESS BRANCH: Binding telegram_id to newly created user", ['user_id' => $newlyCreatedUser->id, 'tg_id' => $tgId, 'email' => $email]);
                     \Log::info("Binding telegram_id to newly created user", ['user_id' => $newlyCreatedUser->id, 'tg_id' => $tgId, 'email' => $email]);
                     $newlyCreatedUser->telegram_id = $tgId;
+                    // 标记为「通过 Telegram 注册」：可用 Telegram 登录，且不允许解绑（防止解绑后反复注册）
+                    $newlyCreatedUser->telegram_login = 1;
                     if (!$newlyCreatedUser->save()) {
                         // 记录错误，但不中断主流程（用户已成功登录/注册）
                         $this->debugLog("SUCCESS BRANCH ERROR: Failed to save telegram_id for newly created user", ['user_id' => $newlyCreatedUser->id, 'tg_id' => $tgId, 'email' => $email]);
@@ -972,63 +1018,6 @@ class OAuthController extends Controller
             ]);
             return response()->json(['error' => $errorMessage], 500);
         }
-    }
-
-    /**
-     * 验证 Telegram 登录数据 (使用系统配置的 Telegram Bot Token)
-     * @param array $data Telegram 发送的所有参数
-     * @return bool
-     */
-    private function verifyTelegramAuth($data)
-    {
-        // --- 使用系统配置的 Telegram Bot Token ---
-        $token = config('v2board.telegram_bot_token');
-        if (!$token) {
-            if (config('app.debug')) {
-                Log::error("Telegram Bot Token not configured in v2board config (config/v2board.php or .env)");
-            }
-            return false;
-        }
-
-        if (!isset($data['hash'])) {
-            if (config('app.debug')) {
-                Log::warning("Telegram auth data missing 'hash'.", ['data' => $data]);
-            }
-            return false;
-        }
-
-        $check_hash = $data['hash'];
-        unset($data['hash']);
-        $data_check_arr = [];
-        foreach ($data as $key => $value) {
-            $data_check_arr[] = $key . '=' . $value;
-        }
-        sort($data_check_arr);
-        $data_check_string = implode("\n", $data_check_arr);
-        $secret_key = hash('sha256', $token, true);
-        $hash = hash_hmac('sha256', $data_check_string, $secret_key, false);
-
-        if (strcmp($hash, $check_hash) !== 0) {
-            if (config('app.debug')) {
-                Log::warning("Telegram auth hash mismatch.", [
-                    'received_hash' => $check_hash,
-                    'calculated_hash' => $hash,
-                    'data' => $data,
-                    'data_check_string' => $data_check_string // For debugging
-                ]);
-            }
-            return false;
-        }
-
-        // 可选：检查 auth_date 是否过期 (例如 1 天内)
-        if ((time() - ($data['auth_date'] ?? 0)) > 86400) {
-            if (config('app.debug')) {
-                Log::warning("Telegram auth data is too old.", ['auth_date' => $data['auth_date'] ?? null]);
-            }
-            return false;
-        }
-
-        return true;
     }
 
     /**

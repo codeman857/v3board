@@ -22,7 +22,7 @@ class PassportRoute
             // OAuth (新添加)
             $router->post('/oauth/auth', 'V1\\Passport\\OAuthController@auth');
             $router->get('/oauth/google/callback', 'V1\\Passport\\OAuthController@handleGoogleCallback');
-            $router->get('/oauth/telegram', 'V1\\Passport\\OAuthController@handleTelegramLogin');
+            $router->get('/oauth/telegram', 'V1\\Passport\\OAuthController@handleTelegramLogin')->middleware('throttle:60,1');
             // Telegram Login Check (为统一 OAuth 流程，放在此控制器)
             $router->post('/oauth/telegram/check', 'V1\\Passport\\OAuthController@checkTelegramLogin');
 

@@ -59,6 +59,16 @@ class Helper
     }
 
     /**
+     * 是否为 Telegram 注册使用的占位邮箱 tg_<id>@本站域名（普通注册、改邮箱不允许占用）
+     */
+    public static function isTelegramPlaceholderEmail($email)
+    {
+        if (!is_string($email)) return false;
+        $host = parse_url((string) config('v2board.app_url'), PHP_URL_HOST) ?: 'yourdomain.com';
+        return preg_match('/^tg_\d+@' . preg_quote($host, '/') . '$/i', trim($email)) === 1;
+    }
+
+    /**
      * 生成 Telegram 登录码
      * @param int $length 登录码长度，默认16位
      * @return string

@@ -43,6 +43,7 @@ class CacheKey
         'TELEGRAM_LOGIN_HASH' => 'Telegram登录哈希值',
         'TELEGRAM_LOGIN_INVITE' => 'Telegram登录附带的邀请码', // 与登录hash绑定，注册时透传
         'TELEGRAM_LOGIN_RESULT' => 'Telegram登录结果缓存', // 用于存储前端轮询的登录结果
+        'TELEGRAM_LOGIN_CONFIRM' => 'Telegram登录待确认的哈希值', // 机器人收到 /login 后等待用户 /confirm
         'EMAIL_VERIFY_CODE_CONTEXT' => '邮箱验证码用途上下文', // 用于记录邮箱验证码的生成目的，防止跨场景滥用
         'USER_CHECKIN_STATUS' => '用户签到状态', // 用于记录用户签到状态，防止重复签到
         'SERVER_STATUS_LAST_REPORT_TIME' => '节点状态最后报告时间' // 用于记录节点状态报告的最后发送时间

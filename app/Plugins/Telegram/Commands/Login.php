@@ -26,6 +26,26 @@ class Login extends Telegram {
         }
 
         $hash = $message->args[0];
+
+        // 登录码必须仍然有效
+        if (Cache::get(CacheKey::get('TELEGRAM_LOGIN_HASH', $hash)) !== $hash) {
+            $this->telegramService->sendReply($message, "❌ 登录码无效或已过期，请回到网站重新获取。");
+            return;
+        }
+
+        // 防钓鱼：不直接登录，先提示风险，用户发送 /confirm 后才真正执行
+        Cache::put(CacheKey::get('TELEGRAM_LOGIN_CONFIRM', $message->chat_id), $hash, 120);
+        $this->telegramService->sendReply(
+            $message,
+            "⚠️ 确认登录请发送 /confirm（2 分钟内有效）\n\n" .
+            "如果这不是您本人的操作，请忽略本消息。"
+        );
+    }
+
+    /**
+     * 用户发送 /confirm 后执行真正的登录或注册
+     */
+    public function proceed($message, $hash) {
         $tgId = $message->chat_id;
 
         // 检查用户是否已绑定 Telegram ID

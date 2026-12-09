@@ -973,3 +973,11 @@ CREATE TABLE IF NOT EXISTS `v2_insider_guard_review` (
   PRIMARY KEY (`id`),
   KEY `user_id` (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='风控中心：人工审核记录';
+
+UPDATE `v2_user` a JOIN (SELECT `telegram_id`, MIN(`id`) AS keep_id FROM `v2_user` WHERE `telegram_id` IS NOT NULL GROUP BY `telegram_id` HAVING COUNT(*) > 1) d ON a.`telegram_id` = d.`telegram_id` AND a.`id` <> d.keep_id SET a.`telegram_id` = NULL;
+
+ALTER TABLE `v2_user`
+ADD UNIQUE `telegram_id` (`telegram_id`);
+
+ALTER TABLE `v2_user`
+ADD `telegram_login` tinyint(1) NULL COMMENT '1通过Telegram注册 0订阅链接绑定 NULL历史数据' AFTER `telegram_id`;

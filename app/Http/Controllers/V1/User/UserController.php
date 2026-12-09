@@ -382,7 +382,10 @@ class UserController extends Controller
         if (!$user) {
             abort(500, __('The user does not exist'));
         }
-        if (!$user->update(['telegram_id' => null])) {
+        if ((int) $user->telegram_login === 1) {
+            abort(500, '该账号通过 Telegram 注册，不能解绑');
+        }
+        if (!$user->update(['telegram_id' => null, 'telegram_login' => null])) {
             abort(500, __('Unbind telegram failed'));
         }
         return response([
