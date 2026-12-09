@@ -49,20 +49,30 @@ class AuthService
             if (!is_string($jwt) || $jwt === '') {
                 return false;
             }
-            if (!Cache::has($jwt)) {
-                $data = (array)JWT::decode($jwt, new Key(config('app.key'), 'HS256'));
-                if (!self::checkSession($data['id'], $data['session'])) return false;
-                $user = User::select([
-                    'id',
-                    'email',
-                    'is_admin',
-                    'is_staff'
-                ])
-                    ->find($data['id']);
-                if (!$user) return false;
-                Cache::put($jwt, $user->toArray(), 3600);
+            // 缓存键加前缀：避免把请求里的鉴权串直接当缓存键，读到其他用途的缓存数据
+            $cacheKey = 'AUTH_DATA_' . $jwt;
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached) && isset($cached['id'], $cached['session'])) {
+                // 每次请求都复核会话仍然存在，踢下线/封禁立即生效
+                if (!self::checkSession($cached['id'], $cached['session'])) {
+                    Cache::forget($cacheKey);
+                    return false;
+                }
+                unset($cached['session']);
+                return $cached;
             }
-            return Cache::get($jwt);
+            $data = (array)JWT::decode($jwt, new Key(config('app.key'), 'HS256'));
+            if (!self::checkSession($data['id'], $data['session'])) return false;
+            $user = User::select([
+                'id',
+                'email',
+                'is_admin',
+                'is_staff'
+            ])
+                ->find($data['id']);
+            if (!$user) return false;
+            Cache::put($cacheKey, $user->toArray() + ['session' => $data['session']], 3600);
+            return $user->toArray();
         } catch (\Exception $e) {
             return false;
         }
@@ -110,7 +120,7 @@ class AuthService
         $sessions = (array)Cache::get($cacheKey, []);
         foreach ($sessions as $guid => $meta) {
             if (isset($meta['auth_data'])) {
-                Cache::forget($meta['auth_data']);
+                Cache::forget('AUTH_DATA_' . $meta['auth_data']);
             }
         }
         return Cache::forget($cacheKey);

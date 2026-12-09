@@ -232,6 +232,9 @@ class AuthController extends Controller
             }
         }
         $email = $request->input('email');
+        if (Helper::isTelegramPlaceholderEmail($email)) {
+            abort(500, __('Email already exists'));
+        }
         $cacheKeyEmail = is_string($email) ? strtolower(trim($email)) : '';
         if ((int) config('v2board.email_verify', 0)) {
             if (empty($request->input('email_code'))) {
@@ -344,7 +347,7 @@ class AuthController extends Controller
                 $user->password
             )
         ) {
-            if ((int) config('v2board.password_limit_enable')) {
+            if ((int) config('v2board.password_limit_enable', 1)) {
                 Cache::put(
                     CacheKey::get('PASSWORD_ERROR_LIMIT', $email),
                     (int) $passwordErrorCount + 1,
@@ -542,6 +545,16 @@ class AuthController extends Controller
             'email_code_provided' => !empty($emailCode),
         ]);
 
+        if (Helper::isTelegramPlaceholderEmail($newEmail)) {
+            abort(500, '该邮箱地址不可用，请更换');
+        }
+        // 可选开关 change_email_require_password：改邮箱须验证当前密码（需前端一并提交 password 字段）
+        // 占位邮箱账号（Telegram 注册后首次改邮箱）不受限
+        if ((int) config('v2board.change_email_require_password', 0)
+            && !Helper::isTelegramPlaceholderEmail($userModel->email)
+            && !Helper::multiPasswordVerify($userModel->password_algo, $userModel->password_salt, (string) $request->input('password'), $userModel->password)) {
+            abort(500, '当前密码不正确');
+        }
         // 检查新邮箱是否与旧邮箱相同
         if ($userModel->email === $newEmail) {
             $this->debugLog("ERROR: New email is same as current email", [

@@ -21,6 +21,10 @@ class MysqlLoggerHandler extends AbstractProcessingHandler
                 $record['context']['exception'] = (array)$record['context']['exception'];
             }
             $record['request_data'] = request()->all() ??[];
+            // 密码、令牌、登录态、验证码不落库
+            foreach (['password', 'old_password', 'new_password', 'access_token', 'auth_data', 'token', 'email_code'] as $secret) {
+                if (isset($record['request_data'][$secret])) $record['request_data'][$secret] = '***';
+            }
             $log = [
                 'title' => $record['message'],
                 'level' => $record['level_name'],
