@@ -100,9 +100,9 @@ class CheckRenewal extends Command
                 } catch (\Exception $e) {
                     $user->auto_renewal = 0;
                     if(!$user->save()){
-                        info('用户自动续费失败,调整设置失败', [$e->getMessage() , $user]);
+                        info('用户自动续费失败,调整设置失败', ['user_id' => $user->id, 'reason' => $e->getMessage()]);
                     } else {
-                        info('用户自动续费失败,已关闭自动续费', [$user]);
+                        info('用户自动续费失败,已关闭自动续费', ['user_id' => $user->id, 'reason' => $e->getMessage()]);
                     };
                 }
             }
